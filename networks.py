@@ -3,7 +3,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Normal, Bernoulli, Independent, OneHotCategoricalStraightThrough
 from torch.distributions.utils import probs_to_logits
-from utils import sequentialModel1D
+import numpy as np
+from utils import sequentialModel1D, symlog
 
 
 class RecurrentModel(nn.Module):
@@ -120,6 +121,36 @@ class DecoderConv(nn.Module):
 
     def forward(self, x):
         return self.network(x)
+
+
+class EncoderMLP(nn.Module):
+    # Vector observations (DreamerV3 / R2-Dreamer proprio setup): symlog squashes inputs of arbitrary scale, then an MLP.
+    # Like EncoderConv, the output ends with an activation and has size outputSize.
+    def __init__(self, inputShape, outputSize, config):
+        super().__init__()
+        self.config = config
+        self.inputSize = int(np.prod(inputShape))
+        self.outputSize = outputSize
+        self.symlogInputs = self.config.get("symlogInputs", True)
+        self.network = sequentialModel1D(self.inputSize, [self.config.hiddenSize]*self.config.numLayers, outputSize, self.config.activation, finishWithActivation=True)
+
+    def forward(self, x):
+        x = x.reshape(-1, self.inputSize)
+        if self.symlogInputs:
+            x = symlog(x)
+        return self.network(x)
+
+
+class DecoderMLP(nn.Module):
+    # Predicts the vector observation in symlog space: train with (prediction - symlog(obs))^2, recover with symexp.
+    def __init__(self, inputSize, outputShape, config):
+        super().__init__()
+        self.config = config
+        self.outputShape = tuple(outputShape)
+        self.network = sequentialModel1D(inputSize, [self.config.hiddenSize]*self.config.numLayers, int(np.prod(outputShape)), self.config.activation)
+
+    def forward(self, x):
+        return self.network(x).view(-1, *self.outputShape)
 
 
 class Actor(nn.Module):

@@ -1,10 +1,9 @@
-import gymnasium as gym
 import torch
 import argparse
 import os
 from dreamer    import Dreamer
 from utils      import loadConfig, seedEverything, plotMetrics
-from envs       import getEnvProperties, GymPixelsProcessingWrapper, CleanGymWrapper
+from envs       import getEnvProperties, makeEnv
 from utils      import saveLossesToCSV, ensureParentFolders
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -21,13 +20,14 @@ def main(configFile):
     videoFilenameBase       = os.path.join(config.folderNames.videosFolder,         runName)
     ensureParentFolders(metricsFilename, plotFilename, checkpointFilenameBase, videoFilenameBase)
     
-    env             = CleanGymWrapper(GymPixelsProcessingWrapper(gym.wrappers.ResizeObservation(gym.make(config.environmentName), (64, 64))))
-    envEvaluation   = CleanGymWrapper(GymPixelsProcessingWrapper(gym.wrappers.ResizeObservation(gym.make(config.environmentName, render_mode="rgb_array"), (64, 64))))
-    
-    observationShape, actionSize, actionLow, actionHigh = getEnvProperties(env)
-    print(f"envProperties: obs {observationShape}, action size {actionSize}, actionLow {actionLow}, actionHigh {actionHigh}")
+    observationType = config.dreamer.get("observationType", "auto")
+    env             = makeEnv(config.environmentName, observationType)
+    saveEvaluationVideo = "rgb_array" in env.metadata.get("render_modes", [])
+    envEvaluation   = makeEnv(config.environmentName, observationType, renderMode="rgb_array" if saveEvaluationVideo else None)
 
+    observationShape, actionSize, actionLow, actionHigh = getEnvProperties(env)
     dreamer = Dreamer(observationShape, actionSize, actionLow, actionHigh, device, config.dreamer)
+    print(f"envProperties: obs {observationShape} ({dreamer.observationType}), action size {actionSize}, actionLow {actionLow}, actionHigh {actionHigh}")
     if config.resume:
         dreamer.loadCheckpoint(checkpointToLoad)
 
@@ -44,8 +44,8 @@ def main(configFile):
             if dreamer.totalGradientSteps % config.checkpointInterval == 0 and config.saveCheckpoints:
                 suffix = f"{dreamer.totalGradientSteps/1000:.0f}k"
                 dreamer.saveCheckpoint(f"{checkpointFilenameBase}_{suffix}")
-                evaluationScore = dreamer.environmentInteraction(envEvaluation, config.numEvaluationEpisodes, seed=config.seed, evaluation=True, saveVideo=True, filename=f"{videoFilenameBase}_{suffix}")
-                print(f"Saved Checkpoint and Video at {suffix:>6} gradient steps. Evaluation score: {evaluationScore:>8.2f}")
+                evaluationScore = dreamer.environmentInteraction(envEvaluation, config.numEvaluationEpisodes, seed=config.seed, evaluation=True, saveVideo=saveEvaluationVideo, filename=f"{videoFilenameBase}_{suffix}")
+                print(f"Saved Checkpoint at {suffix:>6} gradient steps. Evaluation score: {evaluationScore:>8.2f}")
 
         mostRecentScore = dreamer.environmentInteraction(env, config.numInteractionEpisodes, seed=config.seed)
         if config.saveMetrics:

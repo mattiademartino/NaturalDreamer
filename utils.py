@@ -126,6 +126,27 @@ def sequentialModel1D(inputSize, hiddenSizes, outputSize, activationFunction="Ta
     return nn.Sequential(*layers)
 
 
+def symlog(x):
+    return torch.sign(x)*torch.log1p(torch.abs(x))
+
+
+def symexp(x):
+    return torch.sign(x)*torch.expm1(torch.abs(x))
+
+
+def resolveObservationType(observationShape, observationType="auto"):
+    # "image": (channels, height, width) handled by the CNN encoder/decoder.
+    # "vector": any other shape, flattened and handled by the MLP encoder/decoder.
+    # "auto": image if the observation has 3 dimensions, vector otherwise.
+    if observationType == "auto":
+        return "image" if len(observationShape) == 3 else "vector"
+    if observationType == "image":
+        assert len(observationShape) == 3, f"image observations must be (C, H, W), got {observationShape}"
+    elif observationType != "vector":
+        raise ValueError(f"Unknown observationType '{observationType}', expected auto, image or vector")
+    return observationType
+
+
 def computeLambdaValues(rewards, values, continues, lambda_=0.95):
     # rewards, values, continues: (N, H), all evaluated at the imagined states s_1..s_H.
     # Returns the lambda-returns R_0..R_{H-1} (targets for s_0..s_{H-1}):
