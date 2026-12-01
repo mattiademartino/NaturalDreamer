@@ -6,7 +6,6 @@ import random
 import yaml
 import os
 import attridict
-import gymnasium as gym
 import csv
 import pandas as pd
 import plotly.graph_objects as pgo
@@ -34,19 +33,6 @@ def loadConfig(config_path):
     with open(config_path) as f:
         config = yaml.load(f, Loader=yaml.FullLoader)
     return attridict(config)
-
-
-def getEnvProperties(env):
-    observationShape = env.observation_space.shape
-    if isinstance(env.action_space, gym.spaces.Discrete):
-        discreteActionBool = True
-        actionSize = env.action_space.n
-    elif isinstance(env.action_space, gym.spaces.Box):
-        discreteActionBool = False
-        actionSize = env.action_space.shape[0]
-    else:
-        raise Exception
-    return observationShape, discreteActionBool, actionSize
 
 
 def saveLossesToCSV(filename, metrics):
@@ -141,6 +127,9 @@ def sequentialModel1D(inputSize, hiddenSizes, outputSize, activationFunction="Ta
 
 
 def computeLambdaValues(rewards, values, continues, lambda_=0.95):
+    # rewards, values, continues: (N, H), all evaluated at the imagined states s_1..s_H.
+    # Returns the lambda-returns R_0..R_{H-1} (targets for s_0..s_{H-1}):
+    # R_k = r_{k+1} + c_{k+1}*((1 - lambda)*V(s_{k+1}) + lambda*R_{k+1}), with R_H = V(s_H).
     returns = torch.zeros_like(rewards)
     bootstrap = values[:, -1]
     for i in reversed(range(rewards.shape[-1])):
