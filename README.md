@@ -51,6 +51,23 @@ For the available options, see `main.py` and the files in `configs/`. A config s
 
 Note: The code is developed and tested on Linux only.
 
+### Vector observations
+
+Low-dimensional vector observations (e.g. proprioception, `observation ∈ R^45`) are supported alongside images, following the DreamerV3 / [R2-Dreamer](https://github.com/NM512/r2dreamer) `dmc_proprio` setup:
+
+- `dreamer.observationType: auto | image | vector`. With `auto` (the default), 3-D observation spaces are images, everything else is a vector.
+- Vectors are cast to float32 (no resizing or pixel scaling) and encoded by `EncoderMLP`: `symlog(o)` followed by an MLP producing `encodedObsSize` features, which feed the RSSM posterior like the CNN features do. No CNN is built.
+- `DecoderMLP` predicts `symlog(o)` from the full latent state. The reconstruction loss is the symlog MSE `Σ_d (ô_d − symlog(o_d))²`, averaged over batch and time. Images keep the unit-variance Gaussian loss.
+- RSSM, reward/continue heads, actor, critic and replay buffer are unchanged.
+
+```bash
+python main.py --config pendulum-v1.yml          # gymnasium Pendulum-v1, 3-d observations
+python main.py --config synthetic-vector.yml     # SyntheticVector-v0: 45-d observations, 3-d actions (pipeline check)
+python -m pytest tests                           # unit tests
+```
+
+To use another vector environment, copy `configs/synthetic-vector.yml` and change `environmentName`. Its `encoder`/`decoder` sections hold MLP settings (`hiddenSize`, `numLayers`, `activation`, `symlogInputs`) instead of the CNN ones. Environments with `Dict` observation spaces must be flattened to a single `Box` first.
+
 ## Upstream DreamerV3 baseline
 
 Upstream NaturalDreamer solves CarRacing-v3 with the DreamerV3 learner (moving average of 10 values, x-axis in gradient steps, roughly 10 environment steps per gradient step):

@@ -4,15 +4,16 @@ from torch.distributions import kl_divergence, Independent, OneHotCategoricalStr
 import numpy as np
 import os
 
-from networks import RecurrentModel, PriorNet, PosteriorNet, RewardModel, ContinueModel, EncoderConv, DecoderConv, Actor, Critic
-from utils import computeLambdaValues, Moments
+from networks import RecurrentModel, PriorNet, PosteriorNet, RewardModel, ContinueModel, EncoderConv, DecoderConv, EncoderMLP, DecoderMLP, Actor, Critic
+from utils import computeLambdaValues, Moments, resolveObservationType, symlog
 from buffer import ReplayBuffer
 import imageio
 
 
 class Dreamer:
     def __init__(self, observationShape, actionSize, actionLow, actionHigh, device, config):
-        self.observationShape   = observationShape
+        self.observationShape   = tuple(observationShape)
+        self.observationType    = resolveObservationType(self.observationShape, config.get("observationType", "auto"))
         self.actionSize         = actionSize
         self.config             = config
         self.device             = device
@@ -23,8 +24,12 @@ class Dreamer:
 
         self.actor           = Actor(self.fullStateSize, actionSize, actionLow, actionHigh, device,                                  config.actor          ).to(self.device)
         self.critic          = Critic(self.fullStateSize,                                                                            config.critic         ).to(self.device)
-        self.encoder         = EncoderConv(observationShape, self.config.encodedObsSize,                                             config.encoder        ).to(self.device)
-        self.decoder         = DecoderConv(self.fullStateSize, observationShape,                                                     config.decoder        ).to(self.device)
+        if self.observationType == "image":
+            self.encoder     = EncoderConv(observationShape, self.config.encodedObsSize,                                             config.encoder        ).to(self.device)
+            self.decoder     = DecoderConv(self.fullStateSize, observationShape,                                                     config.decoder        ).to(self.device)
+        else:
+            self.encoder     = EncoderMLP(observationShape, self.config.encodedObsSize,                                              config.encoder        ).to(self.device)
+            self.decoder     = DecoderMLP(self.fullStateSize, observationShape,                                                      config.decoder        ).to(self.device)
         self.recurrentModel  = RecurrentModel(config.recurrentSize, self.latentSize, actionSize,                                     config.recurrentModel ).to(self.device)
         self.priorNet        = PriorNet(config.recurrentSize, config.latentLength, config.latentClasses,                             config.priorNet       ).to(self.device)
         self.posteriorNet    = PosteriorNet(config.recurrentSize + config.encodedObsSize, config.latentLength, config.latentClasses, config.posteriorNet   ).to(self.device)
@@ -82,9 +87,8 @@ class Dreamer:
         posteriorsLogits            = torch.stack(posteriorsLogits,             dim=1) # (batchSize, batchLength, latentLength, latentClasses)
         fullStates                  = torch.cat((recurrentStates, posteriors), dim=-1) # (batchSize, batchLength, recurrentSize + latentLength*latentClasses)
 
-        reconstructionMeans        =  self.decoder(fullStates.view(-1, self.fullStateSize)).view(self.config.batchSize, self.config.batchLength, *self.observationShape)
-        reconstructionDistribution =  Independent(Normal(reconstructionMeans, 1), len(self.observationShape))
-        reconstructionLoss         = -reconstructionDistribution.log_prob(data.observations).mean()
+        reconstructions     = self.decoder(fullStates.view(-1, self.fullStateSize)).view(self.config.batchSize, self.config.batchLength, *self.observationShape)
+        reconstructionLoss  = self.reconstructionLoss(reconstructions, data.observations)
 
         rewardDistribution  =  self.rewardPredictor(fullStates)
         rewardLoss          = -rewardDistribution.log_prob(data.rewards).mean()
@@ -123,6 +127,17 @@ class Dreamer:
         if self.config.useContinuationPrediction:
             metrics["continueLoss"] = continueLoss.item()
         return fullStates.view(-1, self.fullStateSize).detach(), metrics
+
+
+    def reconstructionLoss(self, reconstructions, observations):
+        # Summed over observation dimensions, averaged over batch and time.
+        if self.observationType == "image":
+            # Unit-variance Gaussian negative log-likelihood on pixels in [0, 1].
+            reconstructionDistribution = Independent(Normal(reconstructions, 1), len(self.observationShape))
+            return -reconstructionDistribution.log_prob(observations).mean()
+        # DreamerV3 symlog MSE for vectors of unknown scale: the decoder predicts symlog(o).
+        squaredError = (reconstructions - symlog(observations))**2
+        return squaredError.reshape(*squaredError.shape[:2], -1).sum(-1).mean()
 
 
     def behaviorTraining(self, fullState):
@@ -186,6 +201,7 @@ class Dreamer:
 
     @torch.no_grad()
     def environmentInteraction(self, env, numEpisodes, seed=None, evaluation=False, saveVideo=False, filename="videos/unnamedVideo", fps=30, macroBlockSize=16):
+        saveVideo = saveVideo and "rgb_array" in env.metadata.get("render_modes", []) and env.render_mode == "rgb_array"
         scores = []
         for i in range(numEpisodes):
             recurrentState, latentState = torch.zeros(1, self.recurrentSize, device=self.device), torch.zeros(1, self.latentSize, device=self.device)
@@ -209,8 +225,7 @@ class Dreamer:
                 if not evaluation:
                     self.buffer.add(nextObservation, actionNumpy, reward, terminated, truncated, False)
 
-                if saveVideo and i == 0:
-                    frame = env.render()
+                if saveVideo and i == 0 and (frame := env.render()) is not None:
                     targetHeight = (frame.shape[0] + macroBlockSize - 1)//macroBlockSize*macroBlockSize # getting rid of imagio warning
                     targetWidth = (frame.shape[1] + macroBlockSize - 1)//macroBlockSize*macroBlockSize
                     frames.append(np.pad(frame, ((0, targetHeight - frame.shape[0]), (0, targetWidth - frame.shape[1]), (0, 0)), mode='edge'))
@@ -225,7 +240,7 @@ class Dreamer:
                         self.totalEpisodes += 1
                         self.totalEnvSteps += stepCount
 
-                    if saveVideo and i == 0:
+                    if saveVideo and i == 0 and frames:
                         finalFilename = f"{filename}_reward_{currentScore:.0f}.mp4"
                         with imageio.get_writer(finalFilename, fps=fps) as video:
                             for frame in frames:

@@ -23,6 +23,7 @@ dreamer:
     latentLength: 16
     latentClasses: 16
     encodedObsSize: 1024
+    observationType: auto       # auto | image | vector (auto: 3-D observations are images)
 
     useContinuationPrediction: True
     actorLR: 0.00004
